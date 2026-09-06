@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from "react";
 import { Field, Badge, card, inputCls, btnPrimary, btnGhost, fmtFecha, ErrorBanner, KpiCard } from "./ui";
-import { iniciarViaje, finalizarViaje, crearLugar, anularViaje } from "./data";
+import { iniciarViaje, finalizarViaje, crearLugar, anularViaje, registrarGastoCaja } from "./data";
 
 function lugarNombre(catalogos, id) { return catalogos.lugares.find((l) => l.id_lugar === id)?.nombre_lugar || "—"; }
 function vehiculoNombre(catalogos, id) { return catalogos.vehiculos.find((v) => v.id_vehiculo === id)?.nombre_vehiculo || "—"; }
@@ -47,7 +47,7 @@ export function ViajeRow({ catalogos, cargamentos, v, onClick, usuarios, mostrar
   );
 }
 
-export default function ChoferView({ catalogos, viajes, cargamentos, usuario, reload }) {
+export default function ChoferView({ catalogos, viajes, cargamentos, usuario, reload, misMovimientosCaja }) {
   const [mode, setMode] = useState("home"); // "home" | "iniciar" | "finalizar" | { tipo: "anular", viaje }
   const [tab, setTab] = useState("viajes"); // "viajes" | "resumen"
   const viajeEnCurso = viajes.find((v) => v.id_chofer === usuario.id_usuario && v.id_estado === "EST_CURSO");
@@ -72,7 +72,7 @@ export default function ChoferView({ catalogos, viajes, cargamentos, usuario, re
   return (
     <div className="space-y-5">
       <div className="flex gap-1 border-b border-[#CCCCCC]/50">
-        {[["viajes", "Mis viajes"], ["resumen", "Resumen"]].map(([k, l]) => (
+        {[["viajes", "Mis viajes"], ["resumen", "Resumen"], ["caja", "Caja Chica"]].map(([k, l]) => (
           <button key={k} onClick={() => setTab(k)}
             className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${tab === k ? "border-[#2E7D32] text-[#1A1A1A]" : "border-transparent text-[#555555] hover:text-[#1A1A1A]"}`}>
             {l}
@@ -82,6 +82,8 @@ export default function ChoferView({ catalogos, viajes, cargamentos, usuario, re
 
       {tab === "resumen" ? (
         <ResumenChofer catalogos={catalogos} misViajes={misViajesFinalizados} cargamentos={cargamentos} />
+      ) : tab === "caja" ? (
+        <CajaChicaChofer catalogos={catalogos} movimientos={misMovimientosCaja} viajes={misViajesHistorial} reload={reload} />
       ) : (
         <>
           {viajeEnCurso ? (
@@ -124,6 +126,113 @@ export default function ChoferView({ catalogos, viajes, cargamentos, usuario, re
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+function CajaChicaChofer({ catalogos, movimientos, viajes, reload }) {
+  const [formulario, setFormulario] = useState(false);
+  const categoriasGasto = catalogos.categoriasCaja.filter((c) => c.tipo_movimiento === "EGRESO");
+
+  const saldo = useMemo(() => {
+    return movimientos.reduce((s, m) => {
+      const cat = catalogos.categoriasCaja.find((c) => c.id_categoria === m.id_categoria);
+      const signo = cat?.tipo_movimiento === "INGRESO" ? 1 : -1;
+      return s + signo * Number(m.monto);
+    }, 0);
+  }, [movimientos, catalogos]);
+
+  return (
+    <div className="space-y-5">
+      <div className={card}>
+        <div className="text-xs text-[#555555]">Tu saldo de caja chica</div>
+        <div className={`text-3xl font-semibold mt-1 font-mono ${saldo < 0 ? "text-[#D32F2F]" : "text-[#1A1A1A]"}`}>
+          ${saldo.toLocaleString("es-AR", { minimumFractionDigits: 2 })}
+        </div>
+        {saldo < 0 && <div className="text-xs text-[#D32F2F] mt-1">Gastaste más de lo que tenías repuesto — avisale a administración.</div>}
+      </div>
+
+      {formulario ? (
+        <RegistrarGasto categoriasGasto={categoriasGasto} viajes={viajes} catalogos={catalogos}
+          onDone={() => { setFormulario(false); reload(); }} onCancel={() => setFormulario(false)} />
+      ) : (
+        <button className={btnPrimary} onClick={() => setFormulario(true)}>+ Registrar gasto</button>
+      )}
+
+      <div>
+        <div className="text-sm font-medium text-[#555555] mb-2">Mis movimientos</div>
+        <div className="space-y-2">
+          {movimientos.length === 0 && <div className="text-sm text-[#555555]/70">Todavía no registraste ningún movimiento.</div>}
+          {movimientos.map((m) => {
+            const cat = catalogos.categoriasCaja.find((c) => c.id_categoria === m.id_categoria);
+            const esIngreso = cat?.tipo_movimiento === "INGRESO";
+            return (
+              <div key={m.id_movimiento} className={card + " flex items-center justify-between"}>
+                <div>
+                  <div className="text-sm font-medium text-[#1A1A1A]">{cat?.nombre_categoria || m.id_categoria}</div>
+                  <div className="text-xs text-[#555555]">{fmtFecha(m.fecha)}</div>
+                  {m.observaciones && <div className="text-xs text-[#555555] italic">"{m.observaciones}"</div>}
+                </div>
+                <div className={`font-mono text-sm ${esIngreso ? "text-[#2E7D32]" : "text-[#D32F2F]"}`}>
+                  {esIngreso ? "+" : "−"}${Number(m.monto).toLocaleString("es-AR", { minimumFractionDigits: 2 })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RegistrarGasto({ categoriasGasto, viajes, onDone, onCancel }) {
+  const [idCategoria, setIdCategoria] = useState(categoriasGasto[0]?.id_categoria || "");
+  const [monto, setMonto] = useState("");
+  const [idViaje, setIdViaje] = useState("");
+  const [observaciones, setObservaciones] = useState("");
+  const [error, setError] = useState("");
+  const [enviando, setEnviando] = useState(false);
+
+  const submit = async () => {
+    setError("");
+    if (!idCategoria) return setError("Elegí una categoría.");
+    if (!monto || Number(monto) <= 0) return setError("Ingresá un monto válido.");
+    setEnviando(true);
+    try {
+      await registrarGastoCaja({ id_categoria: idCategoria, monto: Number(monto), id_viaje: idViaje || null, observaciones: observaciones.trim() });
+      onDone();
+    } catch (e) {
+      setError(e.message || "No se pudo registrar el gasto.");
+    } finally {
+      setEnviando(false);
+    }
+  };
+
+  return (
+    <div className={card}>
+      <div className="text-base font-medium text-[#1A1A1A] mb-4">Registrar gasto</div>
+      <Field label="Categoría">
+        <select className={inputCls} value={idCategoria} onChange={(e) => setIdCategoria(e.target.value)}>
+          {categoriasGasto.map((c) => <option key={c.id_categoria} value={c.id_categoria}>{c.nombre_categoria}</option>)}
+        </select>
+      </Field>
+      <Field label="Monto ($)">
+        <input type="number" className={inputCls} value={monto} onChange={(e) => setMonto(e.target.value)} placeholder="0" />
+      </Field>
+      <Field label="Viaje relacionado (opcional)">
+        <select className={inputCls} value={idViaje} onChange={(e) => setIdViaje(e.target.value)}>
+          <option value="">Ninguno en particular</option>
+          {viajes.map((v) => <option key={v.id_viaje} value={v.id_viaje}>#{v.numero_viaje ?? "nuevo"} · {fmtFecha(v.fecha_hora_salida)}</option>)}
+        </select>
+      </Field>
+      <Field label="Observaciones (opcional)">
+        <textarea className={inputCls} rows={2} value={observaciones} onChange={(e) => setObservaciones(e.target.value)} />
+      </Field>
+      <ErrorBanner message={error} />
+      <div className="flex gap-2">
+        <button className={btnPrimary} disabled={enviando} onClick={submit}>{enviando ? "Guardando…" : "Registrar"}</button>
+        <button className={btnGhost} onClick={onCancel}>Cancelar</button>
+      </div>
     </div>
   );
 }

@@ -66,7 +66,7 @@ export async function getCatalogos() {
     throw new Error("Sin conexión y todavía no hay datos guardados en este dispositivo. Conectate una vez para descargarlos.");
   }
   try {
-    const [vehiculos, cargas, lugares, tiposVehiculo, tiposCarga, unidades, metodosMedicion, tiposLugar] = await Promise.all([
+    const [vehiculos, cargas, lugares, tiposVehiculo, tiposCarga, unidades, metodosMedicion, tiposLugar, categoriasCaja] = await Promise.all([
       supabase.from("vehiculos").select("*").order("nombre_vehiculo"),
       supabase.from("cargas").select("*").order("nombre_carga"),
       supabase.from("lugares").select("*").order("nombre_lugar"),
@@ -75,8 +75,9 @@ export async function getCatalogos() {
       supabase.from("unidades").select("*"),
       supabase.from("metodos_medicion").select("*"),
       supabase.from("tipos_lugar").select("*"),
+      supabase.from("categorias_movimiento_caja").select("*"),
     ]);
-    for (const r of [vehiculos, cargas, lugares, tiposVehiculo, tiposCarga, unidades, metodosMedicion, tiposLugar]) {
+    for (const r of [vehiculos, cargas, lugares, tiposVehiculo, tiposCarga, unidades, metodosMedicion, tiposLugar, categoriasCaja]) {
       if (r.error) throw r.error;
     }
     const resultado = {
@@ -88,6 +89,7 @@ export async function getCatalogos() {
       unidades: unidades.data,
       metodosMedicion: metodosMedicion.data,
       tiposLugar: tiposLugar.data,
+      categoriasCaja: categoriasCaja.data,
     };
     await guardarCache("catalogos", resultado);
     return resultado;
@@ -144,6 +146,12 @@ export async function getCargamentos() {
     }
     throw e;
   }
+}
+
+export async function getCombustible() {
+  const { data, error } = await supabase.from("combustible").select("*");
+  if (error) throw error;
+  return data;
 }
 
 export async function getKpiChoferMensual() {
@@ -389,12 +397,87 @@ export async function actualizarRolUsuario(id_usuario, id_rol) {
 
 /* ------------------------------ SINCRONIZACIÓN --------------------------- */
 
+// --- caja chica ---------------------------------------------------------
+
+export async function getMisMovimientosCaja() {
+  const { data, error } = await supabase.from("movimientos_caja").select("*").order("fecha", { ascending: false });
+  if (error) throw error;
+  return data;
+}
+
+// Solo para admin/gerente: agregados calculados en la base (el gerente
+// no tiene permiso para leer la tabla fila por fila, ver RLS).
+export async function getSaldoCajaPorChofer() {
+  const { data, error } = await supabase.rpc("fn_saldo_caja_por_chofer");
+  if (error) throw error;
+  return data;
+}
+
+export async function getTotalesCajaPorCategoria(desde, hasta) {
+  const { data, error } = await supabase.rpc("fn_totales_caja_por_categoria", { desde, hasta });
+  if (error) throw error;
+  return data;
+}
+
+async function ejecutarCargarMovimientoCaja({ id_movimiento, id_chofer, id_viaje, id_categoria, monto, comprobante, observaciones, usuario_registro_id }) {
+  const { error } = await supabase
+    .from("movimientos_caja")
+    .insert({ id_movimiento, id_chofer, id_viaje, id_categoria, monto, comprobante, observaciones, usuario_registro_id });
+  if (error) throw error;
+}
+
+// El chofer registra sus propios gastos (nunca ingresos — eso lo
+// bloquea la base, no solo esta función). Funciona offline igual que
+// el resto: se genera el id acá mismo y se encola si hace falta.
+export async function registrarGastoCaja({ id_categoria, monto, id_viaje = null, comprobante = "", observaciones = "" }) {
+  const usuario_registro_id = await usuarioIdActual();
+  const payload = {
+    id_movimiento: uid(),
+    id_chofer: usuario_registro_id,
+    id_viaje,
+    id_categoria,
+    monto: Number(monto),
+    comprobante,
+    observaciones,
+    usuario_registro_id,
+  };
+
+  if (estaOnline()) {
+    try {
+      await ejecutarCargarMovimientoCaja(payload);
+      return { id_movimiento: payload.id_movimiento };
+    } catch (e) {
+      if (!esErrorDeRed(e)) throw e;
+    }
+  }
+  await agregarACola({ tipo: "CARGAR_MOVIMIENTO_CAJA", payload });
+  const cache = (await leerCache("movimientos_caja")) || [];
+  await guardarCache("movimientos_caja", [{ ...payload, fecha: new Date().toISOString() }, ...cache]);
+  return { id_movimiento: payload.id_movimiento, pendienteDeSync: true };
+}
+
+// Solo el admin puede cargar un ingreso (reposición de caja) para un
+// chofer. No pasa por la cola offline: el admin trabaja con conexión.
+export async function registrarReposicionCaja({ id_chofer, monto, observaciones = "" }) {
+  const usuario_registro_id = await usuarioIdActual();
+  const { error } = await supabase.from("movimientos_caja").insert({
+    id_movimiento: uid(),
+    id_chofer,
+    id_categoria: "CJ_REPOSICION",
+    monto: Number(monto),
+    observaciones,
+    usuario_registro_id,
+  });
+  if (error) throw error;
+}
+
 async function ejecutarAccion(accion) {
   switch (accion.tipo) {
     case "CREAR_LUGAR": return ejecutarCrearLugar(accion.payload);
     case "INICIAR_VIAJE": return ejecutarIniciarViaje(accion.payload);
     case "FINALIZAR_VIAJE": return ejecutarFinalizarViaje(accion.payload);
     case "ANULAR_VIAJE": return ejecutarAnularViaje(accion.payload);
+    case "CARGAR_MOVIMIENTO_CAJA": return ejecutarCargarMovimientoCaja(accion.payload);
     default: throw new Error("Acción de sincronización desconocida: " + accion.tipo);
   }
 }

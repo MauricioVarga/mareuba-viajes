@@ -5,7 +5,7 @@ import ResetPassword from "./ResetPassword";
 import ChoferView from "./ChoferView";
 import AdminView from "./AdminView";
 import GerenteView from "./GerenteView";
-import { getUsuarioActual, getCatalogos, getViajes, getCargamentos, getUsuarios, getKpiChoferMensual, sincronizarCola, cantidadPendienteDeSync } from "./data";
+import { getUsuarioActual, getCatalogos, getViajes, getCargamentos, getUsuarios, sincronizarCola, cantidadPendienteDeSync, getMisMovimientosCaja, getSaldoCajaPorChofer, getTotalesCajaPorCategoria, getCombustible } from "./data";
 import { estaOnline } from "./offline";
 import { btnGhost, Spinner, ROLES } from "./ui";
 
@@ -51,7 +51,11 @@ export default function App() {
   const [viajes, setViajes] = useState([]);
   const [cargamentos, setCargamentos] = useState([]);
   const [usuarios, setUsuarios] = useState([]);
-  const [kpiChofer, setKpiChofer] = useState([]);
+  const [misMovimientosCaja, setMisMovimientosCaja] = useState([]);
+  const [todosMovimientosCaja, setTodosMovimientosCaja] = useState([]);
+  const [saldosCaja, setSaldosCaja] = useState([]);
+  const [totalesCaja, setTotalesCaja] = useState([]);
+  const [combustible, setCombustible] = useState([]);
   const [error, setError] = useState("");
   const [online, setOnline] = useState(estaOnline());
   const [pendientes, setPendientes] = useState(0);
@@ -85,10 +89,27 @@ export default function App() {
       if (u.id_rol === "ROL_ADM" || u.id_rol === "ROL_GEREN") {
         const usrs = await getUsuarios();
         setUsuarios(usrs);
+        const comb = await getCombustible();
+        setCombustible(comb);
       }
       if (u.id_rol === "ROL_GEREN") {
-        const kpi = await getKpiChoferMensual();
-        setKpiChofer(kpi);
+        const ahora = new Date();
+        const desdeMes = new Date(ahora.getFullYear(), ahora.getMonth(), 1).toISOString();
+        const hastaMes = new Date(ahora.getFullYear(), ahora.getMonth() + 1, 1).toISOString();
+        const totales = await getTotalesCajaPorCategoria(desdeMes, hastaMes);
+        setTotalesCaja(totales);
+      }
+      if (u.id_rol === "ROL_OP") {
+        const mov = await getMisMovimientosCaja();
+        setMisMovimientosCaja(mov);
+      }
+      if (u.id_rol === "ROL_ADM" || u.id_rol === "ROL_GEREN") {
+        const saldos = await getSaldoCajaPorChofer();
+        setSaldosCaja(saldos);
+      }
+      if (u.id_rol === "ROL_ADM") {
+        const mov = await getMisMovimientosCaja(); // el admin ve todo (RLS ya lo permite)
+        setTodosMovimientosCaja(mov);
       }
     } catch (e) {
       setError(e.message || "No se pudieron cargar los datos.");
@@ -161,13 +182,16 @@ export default function App() {
         {error && <div className="text-red-600 text-sm mb-4">{error}</div>}
 
         {usuario.id_rol === "ROL_OP" && (
-          <ChoferView catalogos={catalogos} viajes={viajes} cargamentos={cargamentos} usuario={usuario} reload={cargarDatos} />
+          <ChoferView catalogos={catalogos} viajes={viajes} cargamentos={cargamentos} usuario={usuario} reload={cargarDatos}
+            misMovimientosCaja={misMovimientosCaja} />
         )}
         {usuario.id_rol === "ROL_ADM" && (
-          <AdminView catalogos={catalogos} viajes={viajes} cargamentos={cargamentos} usuarios={usuarios} reload={cargarDatos} />
+          <AdminView catalogos={catalogos} viajes={viajes} cargamentos={cargamentos} usuarios={usuarios} reload={cargarDatos}
+            todosMovimientosCaja={todosMovimientosCaja} saldosCaja={saldosCaja} />
         )}
         {usuario.id_rol === "ROL_GEREN" && (
-          <GerenteView catalogos={catalogos} viajes={viajes} cargamentos={cargamentos} kpiChofer={kpiChofer} usuarios={usuarios} />
+          <GerenteView catalogos={catalogos} viajes={viajes} cargamentos={cargamentos} usuarios={usuarios}
+            saldosCaja={saldosCaja} totalesCaja={totalesCaja} combustible={combustible} />
         )}
       </div>
     </div>

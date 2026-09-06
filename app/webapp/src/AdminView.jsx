@@ -1,12 +1,13 @@
 import React, { useState, useMemo } from "react";
-import { Field, Badge, card, inputCls, btnPrimary, btnGhost, ErrorBanner, ROLES } from "./ui";
-import { corregirViaje, crearCatalogo, actualizarCatalogo, eliminarCatalogo, actualizarRolUsuario } from "./data";
+import * as XLSX from "xlsx";
+import { Field, Badge, card, inputCls, btnPrimary, btnGhost, ErrorBanner, ROLES, fmtFecha } from "./ui";
+import { corregirViaje, crearCatalogo, actualizarCatalogo, eliminarCatalogo, actualizarRolUsuario, registrarReposicionCaja } from "./data";
 import { ViajeRow, AnularViaje } from "./ChoferView";
 
-export default function AdminView({ catalogos, viajes, cargamentos, usuarios, reload }) {
+export default function AdminView({ catalogos, viajes, cargamentos, usuarios, reload, todosMovimientosCaja, saldosCaja }) {
   const [tab, setTab] = useState("viajes");
   const tabs = [
-    ["viajes", "Viajes"], ["vehiculos", "Vehículos"], ["cargas", "Cargas"], ["lugares", "Lugares"], ["maestros", "Maestros"], ["usuarios", "Usuarios"],
+    ["viajes", "Viajes"], ["vehiculos", "Vehículos"], ["cargas", "Cargas"], ["lugares", "Lugares"], ["maestros", "Maestros"], ["caja", "Caja Chica"], ["usuarios", "Usuarios"],
   ];
   return (
     <div>
@@ -57,6 +58,9 @@ export default function AdminView({ catalogos, viajes, cargamentos, usuarios, re
           nuevo={() => ({ nombre_lugar: "", id_tipo_lugar: catalogos.tiposLugar[0]?.id_tipo_lugar || "", ubicacion: "", provincia: "" })} />
       )}
       {tab === "maestros" && <AdminMaestros catalogos={catalogos} reload={reload} />}
+      {tab === "caja" && (
+        <AdminCajaChica catalogos={catalogos} usuarios={usuarios} saldosCaja={saldosCaja} movimientos={todosMovimientosCaja} reload={reload} />
+      )}
       {tab === "usuarios" && <AdminUsuarios usuarios={usuarios} reload={reload} />}
     </div>
   );
@@ -356,6 +360,134 @@ function AdminCatalogoSimple({ tabla, pk, labelField, items, reload }) {
             </div>
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+function AdminCajaChica({ catalogos, usuarios, saldosCaja, movimientos, reload }) {
+  const [formulario, setFormulario] = useState(false);
+  const [filtroChofer, setFiltroChofer] = useState("TODOS");
+  const [error, setError] = useState("");
+
+  const choferes = usuarios.filter((u) => u.id_rol === "ROL_OP");
+  const movimientosFiltrados = filtroChofer === "TODOS" ? movimientos : movimientos.filter((m) => m.id_chofer === filtroChofer);
+
+  const nombreChofer = (id) => {
+    const u = usuarios.find((x) => x.id_usuario === id);
+    return u ? `${u.nombre} ${u.apellido}` : "—";
+  };
+  const nombreCategoria = (id) => catalogos.categoriasCaja.find((c) => c.id_categoria === id)?.nombre_categoria || id;
+  const esIngreso = (id) => catalogos.categoriasCaja.find((c) => c.id_categoria === id)?.tipo_movimiento === "INGRESO";
+
+  const exportarCsv = () => {
+    const filas = [["Chofer", "Fecha", "Categoría", "Tipo", "Monto", "Observaciones"]];
+    movimientosFiltrados.forEach((m) => {
+      filas.push([
+        nombreChofer(m.id_chofer), fmtFecha(m.fecha), nombreCategoria(m.id_categoria),
+        esIngreso(m.id_categoria) ? "Ingreso" : "Egreso", m.monto, (m.observaciones || "").replace(/\n/g, " "),
+      ]);
+    });
+    const hoja = XLSX.utils.aoa_to_sheet(filas);
+    hoja["!cols"] = filas[0].map((_, i) => ({ wch: Math.max(10, ...filas.map((f) => String(f[i] ?? "").length)) + 2 }));
+    const libro = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(libro, hoja, "Caja Chica");
+    XLSX.writeFile(libro, `caja_chica_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <div className="text-sm font-medium text-[#555555] mb-2">Saldo por chofer</div>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          {saldosCaja.map((s) => (
+            <div key={s.id_chofer} className={card}>
+              <div className="text-xs text-[#555555]">{s.chofer}</div>
+              <div className={`text-xl font-semibold mt-1 font-mono ${Number(s.saldo) < 0 ? "text-[#D32F2F]" : "text-[#1A1A1A]"}`}>
+                ${Number(s.saldo).toLocaleString("es-AR", { minimumFractionDigits: 2 })}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {formulario ? (
+        <RegistrarReposicion choferes={choferes} onDone={() => { setFormulario(false); reload(); }} onCancel={() => setFormulario(false)} />
+      ) : (
+        <button className={btnPrimary} onClick={() => setFormulario(true)}>+ Registrar reposición de caja</button>
+      )}
+
+      <div>
+        <div className="flex items-center justify-between gap-3 mb-2">
+          <div className="text-sm font-medium text-[#555555]">Movimientos</div>
+          <div className="flex gap-2">
+            <select className={inputCls + " w-auto"} value={filtroChofer} onChange={(e) => setFiltroChofer(e.target.value)}>
+              <option value="TODOS">Todos los choferes</option>
+              {choferes.map((u) => <option key={u.id_usuario} value={u.id_usuario}>{u.nombre} {u.apellido}</option>)}
+            </select>
+            <button className={btnGhost} onClick={exportarCsv}>Exportar Excel</button>
+          </div>
+        </div>
+        <div className="space-y-2">
+          {movimientosFiltrados.length === 0 && <div className="text-sm text-[#555555]/70">No hay movimientos para mostrar.</div>}
+          {movimientosFiltrados.map((m) => (
+            <div key={m.id_movimiento} className={card + " flex items-center justify-between"}>
+              <div>
+                <div className="text-sm font-medium text-[#1A1A1A]">{nombreChofer(m.id_chofer)} · {nombreCategoria(m.id_categoria)}</div>
+                <div className="text-xs text-[#555555]">{fmtFecha(m.fecha)}</div>
+                {m.observaciones && <div className="text-xs text-[#555555] italic">"{m.observaciones}"</div>}
+              </div>
+              <div className={`font-mono text-sm ${esIngreso(m.id_categoria) ? "text-[#2E7D32]" : "text-[#D32F2F]"}`}>
+                {esIngreso(m.id_categoria) ? "+" : "−"}${Number(m.monto).toLocaleString("es-AR", { minimumFractionDigits: 2 })}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RegistrarReposicion({ choferes, onDone, onCancel }) {
+  const [idChofer, setIdChofer] = useState(choferes[0]?.id_usuario || "");
+  const [monto, setMonto] = useState("");
+  const [observaciones, setObservaciones] = useState("");
+  const [error, setError] = useState("");
+  const [enviando, setEnviando] = useState(false);
+
+  const submit = async () => {
+    setError("");
+    if (!idChofer) return setError("Elegí un chofer.");
+    if (!monto || Number(monto) <= 0) return setError("Ingresá un monto válido.");
+    setEnviando(true);
+    try {
+      await registrarReposicionCaja({ id_chofer: idChofer, monto: Number(monto), observaciones: observaciones.trim() });
+      onDone();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setEnviando(false);
+    }
+  };
+
+  return (
+    <div className={card + " max-w-md"}>
+      <div className="text-base font-medium text-[#1A1A1A] mb-4">Registrar reposición de caja</div>
+      <Field label="Chofer">
+        <select className={inputCls} value={idChofer} onChange={(e) => setIdChofer(e.target.value)}>
+          {choferes.map((u) => <option key={u.id_usuario} value={u.id_usuario}>{u.nombre} {u.apellido}</option>)}
+        </select>
+      </Field>
+      <Field label="Monto ($)">
+        <input type="number" className={inputCls} value={monto} onChange={(e) => setMonto(e.target.value)} placeholder="0" />
+      </Field>
+      <Field label="Observaciones (opcional)">
+        <textarea className={inputCls} rows={2} value={observaciones} onChange={(e) => setObservaciones(e.target.value)} />
+      </Field>
+      <ErrorBanner message={error} />
+      <div className="flex gap-2">
+        <button className={btnPrimary} disabled={enviando} onClick={submit}>{enviando ? "Guardando…" : "Registrar"}</button>
+        <button className={btnGhost} onClick={onCancel}>Cancelar</button>
       </div>
     </div>
   );
