@@ -494,10 +494,28 @@ function RegistrarReposicion({ choferes, onDone, onCancel }) {
 }
 
 function AdminUsuarios({ usuarios, reload }) {
+  const [editando, setEditando] = useState(null); // { id_usuario, nombre, apellido }
+  const [error, setError] = useState("");
+
   const cambiarRol = async (id_usuario, id_rol) => {
     await actualizarRolUsuario(id_usuario, id_rol);
     reload();
   };
+
+  const guardarNombre = async () => {
+    setError("");
+    if (!editando.nombre.trim()) return setError("El nombre no puede estar vacío.");
+    try {
+      await actualizarCatalogo("usuarios", "id_usuario", editando.id_usuario, {
+        nombre: editando.nombre.trim(), apellido: editando.apellido.trim(),
+      });
+      setEditando(null);
+      reload();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
   return (
     <div>
       <div className="text-sm text-[#555555] mb-3">
@@ -505,14 +523,40 @@ function AdminUsuarios({ usuarios, reload }) {
       </div>
       <div className="space-y-2">
         {usuarios.map((u) => (
-          <div key={u.id_usuario} className={card + " flex justify-between items-center py-3"}>
-            <div>
-              <div className="text-sm text-[#1A1A1A]">{u.nombre} {u.apellido}</div>
-              <div className="text-xs text-[#555555]">{u.email}</div>
-            </div>
-            <select className={inputCls + " w-auto"} value={u.id_rol} onChange={(e) => cambiarRol(u.id_usuario, e.target.value)}>
-              {Object.entries(ROLES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-            </select>
+          <div key={u.id_usuario} className={card + " py-3"}>
+            {editando?.id_usuario === u.id_usuario ? (
+              <div>
+                <div className="grid grid-cols-2 gap-3 mb-3">
+                  <Field label="Nombre">
+                    <input className={inputCls} value={editando.nombre} onChange={(e) => setEditando({ ...editando, nombre: e.target.value })} />
+                  </Field>
+                  <Field label="Apellido">
+                    <input className={inputCls} value={editando.apellido} onChange={(e) => setEditando({ ...editando, apellido: e.target.value })} />
+                  </Field>
+                </div>
+                <ErrorBanner message={error} />
+                <div className="flex gap-2">
+                  <button className={btnPrimary} onClick={guardarNombre}>Guardar</button>
+                  <button className={btnGhost} onClick={() => { setEditando(null); setError(""); }}>Cancelar</button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex justify-between items-center">
+                <div>
+                  <div className="text-sm text-[#1A1A1A]">{u.nombre} {u.apellido}</div>
+                  <div className="text-xs text-[#555555]">{u.email}</div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <button onClick={() => setEditando({ id_usuario: u.id_usuario, nombre: u.nombre, apellido: u.apellido })}
+                    className="text-xs text-[#555555] hover:text-[#2E7D32] font-medium">
+                    Editar
+                  </button>
+                  <select className={inputCls + " w-auto"} value={u.id_rol} onChange={(e) => cambiarRol(u.id_usuario, e.target.value)}>
+                    {Object.entries(ROLES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                  </select>
+                </div>
+              </div>
+            )}
           </div>
         ))}
       </div>
