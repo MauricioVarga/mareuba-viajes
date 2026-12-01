@@ -5,9 +5,10 @@ import ResetPassword from "./ResetPassword";
 import ChoferView from "./ChoferView";
 import AdminView from "./AdminView";
 import GerenteView from "./GerenteView";
-import { getUsuarioActual, getCatalogos, getViajes, getCargamentos, getUsuarios, sincronizarCola, cantidadPendienteDeSync, getMisMovimientosCaja, getSaldoCajaPorChofer, getTotalesCajaPorCategoria, getCombustible } from "./data";
-import { estaOnline } from "./offline";
-import { btnGhost, Spinner, ROLES } from "./ui";
+import { getUsuarioActual, getCatalogos, getViajes, getCargamentos, getUsuarios, getPeajes, sincronizarCola, getMisMovimientosCaja, getSaldoCajaPorChofer, getTotalesCajaPorCategoria, getCombustible, getPlanesMantenimiento, getCierres, getRevisionesAlertas } from "./data";
+import { estaOnline, esErrorDeRed, leerCola } from "./offline";
+import PanelPendientes from "./PanelPendientes";
+import { btnGhost, Spinner, ROLES, Avisos } from "./ui";
 
 // Esto se evalúa apenas se carga el archivo, ANTES de que React pinte
 // nada — a propósito. Supabase empieza a procesar el enlace de
@@ -24,22 +25,13 @@ function esEnlaceDeRecuperacion() {
   return hash.get("type") === "recovery" || query.get("type") === "recovery";
 }
 
-function EstadoConexion({ online, pendientes, sincronizando }) {
-  if (online && pendientes === 0 && !sincronizando) return null; // todo normal, no mostramos nada
+function EstadoConexion({ online }) {
+  if (online) return null; // con señal no mostramos nada: los pendientes los muestra PanelPendientes
   // Colores exactos de la guía de estilo para el aviso de "sin señal":
-  // fondo #FFF3CD / texto #856404. Los otros dos estados (sincronizando,
-  // pendientes con conexión) usan la paleta general, no están definidos
-  // en la guía porque son casos que agregamos nosotros.
-  if (!online) {
-    return (
-      <div className="text-sm px-4 py-2.5 rounded-lg mb-4 font-medium" style={{ backgroundColor: "#FFF3CD", color: "#856404" }}>
-        Modo Sin Señal — Los datos se guardarán localmente y se subirán solos cuando vuelva la conexión.
-      </div>
-    );
-  }
+  // fondo #FFF3CD / texto #856404.
   return (
-    <div className="text-sm px-4 py-2.5 rounded-lg mb-4 bg-[#2E7D32]/10 text-[#2E7D32] border border-[#2E7D32]/20">
-      {sincronizando ? "Sincronizando cambios guardados…" : `Hay ${pendientes} cambio(s) esperando conexión.`}
+    <div className="text-sm px-4 py-2.5 rounded-lg mb-4 font-medium" style={{ backgroundColor: "#FFF3CD", color: "#856404" }}>
+      Modo Sin Señal — Los datos se guardarán localmente y se subirán solos cuando vuelva la conexión.
     </div>
   );
 }
@@ -56,9 +48,14 @@ export default function App() {
   const [saldosCaja, setSaldosCaja] = useState([]);
   const [totalesCaja, setTotalesCaja] = useState([]);
   const [combustible, setCombustible] = useState([]);
+  const [peajes, setPeajes] = useState([]);
+  const [planes, setPlanes] = useState([]);
+  const [cierres, setCierres] = useState([]);
+  const [revisiones, setRevisiones] = useState([]);
   const [error, setError] = useState("");
   const [online, setOnline] = useState(estaOnline());
-  const [pendientes, setPendientes] = useState(0);
+  const [cola, setCola] = useState([]);
+  const [confirmandoSalida, setConfirmandoSalida] = useState(false);
   const [sincronizando, setSincronizando] = useState(false);
   const sincronizandoRef = useRef(false);
   const [recuperandoPassword, setRecuperandoPassword] = useState(esEnlaceDeRecuperacion);
@@ -86,13 +83,22 @@ export default function App() {
       setViajes(v);
       setCargamentos(c);
 
-      if (u.id_rol === "ROL_ADM" || u.id_rol === "ROL_GEREN") {
+      // Admin y gerente trabajan con conexión (oficina): sin señal se
+      // quedan con lo que ya tenían en pantalla, sin mostrar errores.
+      const hayRed = estaOnline();
+      if (hayRed && (u.id_rol === "ROL_ADM" || u.id_rol === "ROL_GEREN")) {
         const usrs = await getUsuarios();
         setUsuarios(usrs);
         const comb = await getCombustible();
         setCombustible(comb);
+        try { setPlanes(await getPlanesMantenimiento()); } catch { /* si todavía no se corrió el SQL de la Etapa 4, la app sigue andando */ }
+        try { setRevisiones(await getRevisionesAlertas()); } catch { /* idem (Etapa 4D) */ }
       }
-      if (u.id_rol === "ROL_GEREN") {
+      if (hayRed && u.id_rol === "ROL_ADM") {
+        setPeajes(await getPeajes());
+        try { setCierres(await getCierres()); } catch { /* idem */ }
+      }
+      if (hayRed && u.id_rol === "ROL_GEREN") {
         const ahora = new Date();
         const desdeMes = new Date(ahora.getFullYear(), ahora.getMonth(), 1).toISOString();
         const hastaMes = new Date(ahora.getFullYear(), ahora.getMonth() + 1, 1).toISOString();
@@ -103,23 +109,20 @@ export default function App() {
         const mov = await getMisMovimientosCaja();
         setMisMovimientosCaja(mov);
       }
-      if (u.id_rol === "ROL_ADM" || u.id_rol === "ROL_GEREN") {
+      if (hayRed && (u.id_rol === "ROL_ADM" || u.id_rol === "ROL_GEREN")) {
         const saldos = await getSaldoCajaPorChofer();
         setSaldosCaja(saldos);
       }
-      if (u.id_rol === "ROL_ADM") {
+      if (hayRed && u.id_rol === "ROL_ADM") {
         const mov = await getMisMovimientosCaja(); // el admin ve todo (RLS ya lo permite)
         setTodosMovimientosCaja(mov);
       }
     } catch (e) {
-      setError(e.message || "No se pudieron cargar los datos.");
+      // Un corte de señal no es un "error": para eso ya está el aviso amarillo.
+      if (!esErrorDeRed(e)) setError(e.message || "No se pudieron cargar los datos.");
     }
-    setPendientes(await cantidadPendienteDeSync());
+    setCola(await leerCola());
   }, []);
-
-  useEffect(() => {
-    if (session) cargarDatos();
-  }, [session, cargarDatos]);
 
   // Intenta sincronizar la cola (si hay algo pendiente) y vuelve a cargar
   // los datos. Se llama al abrir la app y cada vez que vuelve la señal.
@@ -136,18 +139,28 @@ export default function App() {
     }
   }, [cargarDatos]);
 
+  // Un solo punto de arranque (antes había dos y la app cargaba todo dos
+  // veces al abrir): con señal se sincroniza y luego se cargan datos;
+  // sin señal se cargan directo desde la copia del celular.
   useEffect(() => {
+    if (!session) return undefined;
+    if (estaOnline()) intentarSincronizar();
+    else cargarDatos();
     const handleOnline = () => { setOnline(true); intentarSincronizar(); };
     const handleOffline = () => setOnline(false);
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
-    if (session && estaOnline()) intentarSincronizar(); // al abrir la app, por si quedó algo pendiente de la última sesión
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session]);
+  }, [session, intentarSincronizar, cargarDatos]);
+
+  // Cerrar sesión: si quedan cambios sin enviar, se avisa antes.
+  const pedirCerrarSesion = () => {
+    if (cola.length > 0) setConfirmandoSalida(true);
+    else supabase.auth.signOut();
+  };
 
   if (session === undefined) return <Spinner label="Verificando sesión…" />;
   if (recuperandoPassword) return <ResetPassword onListo={() => setRecuperandoPassword(false)} />;
@@ -164,20 +177,45 @@ export default function App() {
     }
     return <Spinner label="Cargando tu perfil…" />;
   }
+  if (usuario.activo === false) {
+    return (
+      <div className="max-w-md mx-auto mt-20 p-5 bg-white border border-[#CCCCCC] rounded-xl text-center">
+        <div className="text-[#1A1A1A] font-semibold mb-2">Tu usuario está desactivado</div>
+        <div className="text-sm text-[#555555] mb-4">
+          No podés usar la app con esta cuenta. Si creés que es un error, consultá con administración.
+        </div>
+        <button className={btnGhost} onClick={() => supabase.auth.signOut()}>Cerrar sesión</button>
+      </div>
+    );
+  }
   if (!catalogos) return <Spinner label="Cargando datos…" />;
 
   return (
     <div className="min-h-screen" style={{ backgroundColor: "#F8F9FA" }}>
-      <div className="max-w-3xl mx-auto p-6">
+      <Avisos />
+      <div className={(usuario.id_rol === "ROL_OP" ? "max-w-3xl" : "max-w-5xl") + " mx-auto p-4 sm:p-6"}>
         <div className="flex items-center justify-between mb-4 pb-4 border-b border-[#CCCCCC]/50">
           <div>
             <div className="text-[#1A1A1A] font-medium">{usuario.nombre} {usuario.apellido}</div>
             <div className="text-xs text-[#555555]">{ROLES[usuario.id_rol]}</div>
           </div>
-          <button className={btnGhost} onClick={() => supabase.auth.signOut()}>Cerrar sesión</button>
+          <button className={btnGhost} onClick={pedirCerrarSesion}>Cerrar sesión</button>
         </div>
 
-        <EstadoConexion online={online} pendientes={pendientes} sincronizando={sincronizando} />
+        {confirmandoSalida && (
+          <div className="mb-4 p-4 rounded-lg border text-sm" style={{ backgroundColor: "#FFF3CD", color: "#856404", borderColor: "#856404" }}>
+            <div className="font-medium mb-2">
+              Tenés {cola.length} cambio(s) guardados en este celular que todavía no se enviaron. Si cerrás sesión ahora, se quedan acá hasta que vuelvas a entrar con señal.
+            </div>
+            <div className="flex gap-2">
+              <button className={btnGhost} onClick={() => setConfirmandoSalida(false)}>Volver</button>
+              <button className={btnGhost} onClick={() => supabase.auth.signOut()}>Cerrar igual</button>
+            </div>
+          </div>
+        )}
+
+        <EstadoConexion online={online} />
+        <PanelPendientes cola={cola} online={online} sincronizando={sincronizando} onReintentar={intentarSincronizar} onCambio={cargarDatos} />
 
         {error && <div className="text-red-600 text-sm mb-4">{error}</div>}
 
@@ -187,11 +225,12 @@ export default function App() {
         )}
         {usuario.id_rol === "ROL_ADM" && (
           <AdminView catalogos={catalogos} viajes={viajes} cargamentos={cargamentos} usuarios={usuarios} reload={cargarDatos}
-            todosMovimientosCaja={todosMovimientosCaja} saldosCaja={saldosCaja} />
+            todosMovimientosCaja={todosMovimientosCaja} saldosCaja={saldosCaja}
+            combustible={combustible} peajes={peajes} usuarioId={usuario.id_usuario} planes={planes} cierres={cierres} revisiones={revisiones} />
         )}
         {usuario.id_rol === "ROL_GEREN" && (
           <GerenteView catalogos={catalogos} viajes={viajes} cargamentos={cargamentos} usuarios={usuarios}
-            saldosCaja={saldosCaja} totalesCaja={totalesCaja} combustible={combustible} />
+            saldosCaja={saldosCaja} totalesCaja={totalesCaja} combustible={combustible} planes={planes} revisiones={revisiones} />
         )}
       </div>
     </div>
