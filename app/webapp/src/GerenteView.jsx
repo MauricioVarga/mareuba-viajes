@@ -2,6 +2,9 @@ import React, { useState, useMemo } from "react";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell, LineChart, Line } from "recharts";
 import * as XLSX from "xlsx";
 import { card, inputCls, btnGhost, KpiCard } from "./ui";
+import { AlertasLista } from "./AdminExtras";
+import { calcularAlertas } from "./alertas";
+import AdminMantenimiento from "./AdminMantenimiento";
 
 const COLORES_DONA = ["#2E7D32", "#4CAF50", "#81C784", "#1B5E20", "#66BB6A", "#A5D6A7", "#388E3C", "#C8E6C9"];
 
@@ -57,7 +60,7 @@ function descargarExcel(nombre, filas) {
 
 /* ------------------------------ componente principal ------------------- */
 
-export default function GerenteView({ catalogos, viajes, cargamentos, usuarios, saldosCaja, totalesCaja, combustible }) {
+export default function GerenteView({ catalogos, viajes, cargamentos, usuarios, saldosCaja, totalesCaja, combustible, planes = [], revisiones = [] }) {
   const [tab, setTab] = useState("flota");
   const [periodo, setPeriodo] = useState("ESTE_MES");
   const [desdePersonalizado, setDesdePersonalizado] = useState("");
@@ -67,6 +70,10 @@ export default function GerenteView({ catalogos, viajes, cargamentos, usuarios, 
   const [filtroCarga, setFiltroCarga] = useState("TODOS");
 
   const choferes = usuarios.filter((u) => u.id_rol === "ROL_OP");
+  const alertas = useMemo(
+    () => calcularAlertas({ viajes, cargamentos, combustible, catalogos, usuarios, saldosCaja, planes, revisadas: revisiones.map((r) => r.clave) }),
+    [viajes, cargamentos, combustible, catalogos, usuarios, saldosCaja, planes, revisiones]
+  );
   const { desde, hasta } = rangoDelPeriodo(periodo, desdePersonalizado, hastaPersonalizado);
 
   const nombreChofer = (id) => {
@@ -121,12 +128,20 @@ export default function GerenteView({ catalogos, viajes, cargamentos, usuarios, 
   return (
     <div className="space-y-6">
       {/* --- KPIs rápidos --- */}
-      <div className="grid grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <KpiCard label="Viajes finalizados" value={finalizados.length} />
         <KpiCard label="Viajes en curso" value={enCurso.length} />
         <KpiCard label="Km totales" value={kmTotales.toLocaleString()} />
         <KpiCard label="Viajes anulados" value={anulados.length} />
       </div>
+
+      {/* --- Avisos --- */}
+      {alertas.length > 0 && (
+        <div>
+          <div className="text-sm font-medium text-[#D32F2F] mb-2">Para revisar ({alertas.length})</div>
+          <AlertasLista alertas={alertas} maximo={3} />
+        </div>
+      )}
 
       {/* --- Filtros globales --- */}
       <div className={card}>
@@ -175,10 +190,13 @@ export default function GerenteView({ catalogos, viajes, cargamentos, usuarios, 
         </div>
       </div>
 
+      {/* --- Caja chica: totales del mes por concepto --- */}
+      <TotalesCaja totalesCaja={totalesCaja} />
+
       {/* --- Pestañas --- */}
       <div>
-        <div className="flex gap-1 mb-5 border-b border-[#CCCCCC]/50">
-          {[["flota", "Control de Flota"], ["resumen", "Resumen Mensual"], ["graficos", "Gráficos e Indicadores"]].map(([k, l]) => (
+        <div className="flex gap-1 mb-5 border-b border-[#CCCCCC]/50 overflow-x-auto">
+          {[["flota", "Control de Flota"], ["resumen", "Resumen Mensual"], ["graficos", "Gráficos e Indicadores"], ["mantenimiento", "Mantenimiento"]].map(([k, l]) => (
             <button key={k} onClick={() => setTab(k)}
               className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors whitespace-nowrap ${tab === k ? "border-[#2E7D32] text-[#1A1A1A]" : "border-transparent text-[#555555] hover:text-[#1A1A1A]"}`}>
               {l}
@@ -191,6 +209,9 @@ export default function GerenteView({ catalogos, viajes, cargamentos, usuarios, 
         )}
         {tab === "resumen" && (
           <TabResumenMensual catalogos={catalogos} viajesFiltrados={viajesFiltrados} cargamentos={cargamentos} usuarios={choferes} nombreChofer={nombreChofer} />
+        )}
+        {tab === "mantenimiento" && (
+          <AdminMantenimiento planes={planes} viajes={viajes} catalogos={catalogos} puedeEditar={false} reload={async () => {}} />
         )}
         {tab === "graficos" && (
           <TabGraficos catalogos={catalogos} viajesFiltrados={viajesFiltrados} baseSinPeriodo={baseSinPeriodo} cargamentos={cargamentos} nombreChofer={nombreChofer} nombreLugar={nombreLugar} />
@@ -215,28 +236,41 @@ function TabFlota({ catalogos, viajesTodos, viajesFiltrados, combustible, desde,
       id: v.id_vehiculo, nombre: v.nombre_vehiculo, patente: v.patente,
       odometroActual: odometroActual(v.id_vehiculo, viajesTodos),
       km, viajes: viajesDelVehiculo.length, litros,
+      // Aproximado: los litros cargados en el período no son exactamente los
+      // consumidos (el tanque no arranca ni termina vacío). Con períodos
+      // largos se acerca bastante a la realidad.
+      kmPorLitro: litros > 0 && km > 0 ? km / litros : null,
     };
   });
 
+  const celda = (etiqueta, valor) => (
+    <div>
+      <div className="text-[10px] uppercase tracking-wide text-[#555555] md:hidden">{etiqueta}</div>
+      <div className="font-mono text-sm text-[#1A1A1A]">{valor}</div>
+    </div>
+  );
+
   return (
     <div className="space-y-2">
-      <div className="grid grid-cols-6 gap-2 px-4 text-xs font-semibold text-[#555555] uppercase tracking-wide">
+      <div className="hidden md:grid grid-cols-7 gap-2 px-4 text-xs font-semibold text-[#555555] uppercase tracking-wide">
         <div className="col-span-2">Vehículo</div>
         <div>Odómetro actual</div>
         <div>Km del período</div>
         <div>Viajes</div>
         <div>Combustible (lts)</div>
+        <div title="Aproximado: km del período / litros cargados en el período">Km por litro (aprox.)</div>
       </div>
       {filas.map((f) => (
-        <div key={f.id} className={card + " grid grid-cols-6 gap-2 items-center py-3"}>
+        <div key={f.id} className={card + " grid grid-cols-2 md:grid-cols-7 gap-3 md:gap-2 items-center py-3"}>
           <div className="col-span-2">
             <div className="text-sm font-medium text-[#1A1A1A]">{f.nombre}</div>
             <div className="text-xs text-[#555555] font-mono">{f.patente}</div>
           </div>
-          <div className="font-mono text-sm text-[#1A1A1A]">{f.odometroActual != null ? `${f.odometroActual.toLocaleString()} km` : "—"}</div>
-          <div className="font-mono text-sm text-[#1A1A1A]">{f.km.toLocaleString()} km</div>
-          <div className="font-mono text-sm text-[#1A1A1A]">{f.viajes}</div>
-          <div className="font-mono text-sm text-[#1A1A1A]">{f.litros.toLocaleString()} L</div>
+          {celda("Odómetro actual", f.odometroActual != null ? `${f.odometroActual.toLocaleString()} km` : "—")}
+          {celda("Km del período", `${f.km.toLocaleString()} km`)}
+          {celda("Viajes", f.viajes)}
+          {celda("Combustible", `${f.litros.toLocaleString()} L`)}
+          {celda("Km por litro (aprox.)", f.kmPorLitro != null ? f.kmPorLitro.toLocaleString("es-AR", { maximumFractionDigits: 2 }) : "—")}
         </div>
       ))}
       {filas.length === 0 && <div className="text-sm text-[#555555]/70 px-4">No hay vehículos para mostrar.</div>}
@@ -279,9 +313,9 @@ function TabResumenMensual({ catalogos, viajesFiltrados, cargamentos, usuarios, 
         <div className="text-sm font-medium text-[#1A1A1A] mb-3">Por chofer</div>
         <div className="space-y-2">
           {porChofer.map((f) => (
-            <div key={f.nombre} className={card + " flex items-center justify-between"}>
+            <div key={f.nombre} className={card + " flex flex-col sm:flex-row sm:items-center justify-between gap-2"}>
               <div className="text-sm font-medium text-[#1A1A1A]">{f.nombre}</div>
-              <div className="flex items-center gap-5 text-sm">
+              <div className="flex items-center gap-x-5 gap-y-1 text-sm flex-wrap">
                 <span className="text-[#555555]">{f.viajes} viajes</span>
                 <span className="font-mono text-[#1A1A1A]">{f.km.toLocaleString()} km</span>
                 <span className={f.anulados > 0 ? "text-[#D32F2F]" : "text-[#555555]"}>{f.anulados} anulados</span>
@@ -297,9 +331,9 @@ function TabResumenMensual({ catalogos, viajesFiltrados, cargamentos, usuarios, 
         <div className="text-sm font-medium text-[#1A1A1A] mb-3">Por tipo de carga</div>
         <div className="space-y-2">
           {filasCarga.map((f) => (
-            <div key={f.nombre} className={card + " flex items-center justify-between"}>
+            <div key={f.nombre} className={card + " flex flex-col sm:flex-row sm:items-center justify-between gap-2"}>
               <div className="text-sm font-medium text-[#1A1A1A]">{f.nombre}</div>
-              <div className="flex items-center gap-5 text-sm">
+              <div className="flex items-center gap-x-5 gap-y-1 text-sm flex-wrap">
                 <span className="text-[#555555]">{f.viajes} viajes</span>
                 <span className="font-mono text-[#1A1A1A]">{f.cargado.toLocaleString()} {f.unidad}</span>
                 <span className={f.merma > 0 ? "text-[#D32F2F]" : "text-[#555555]"}>
@@ -419,6 +453,44 @@ function TabGraficos({ catalogos, viajesFiltrados, baseSinPeriodo, cargamentos, 
           </LineChart>
         </ResponsiveContainer>
       </div>
+    </div>
+  );
+}
+
+/* ------------------ Totales de caja chica del mes por concepto -------------- */
+
+function TotalesCaja({ totalesCaja }) {
+  const mes = new Date().toLocaleDateString("es-AR", { month: "long", year: "numeric" });
+  const conMovimientos = (totalesCaja || []).filter((t) => Number(t.cantidad) > 0);
+  const egresos = conMovimientos.filter((t) => t.tipo_movimiento === "EGRESO");
+  const ingresos = conMovimientos.filter((t) => t.tipo_movimiento === "INGRESO");
+  const suma = (arr) => arr.reduce((s, t) => s + Number(t.total), 0);
+
+  return (
+    <div>
+      <div className="text-sm font-medium text-[#555555] mb-2">Caja chica · gastos de {mes} por concepto</div>
+      {conMovimientos.length === 0 ? (
+        <div className={card + " text-sm text-[#555555]"}>Todavía no hay movimientos de caja chica este mes.</div>
+      ) : (
+        <div className={card + " space-y-1"}>
+          {egresos.map((t) => (
+            <div key={t.id_categoria} className="flex justify-between text-sm py-1.5 border-b border-[#CCCCCC]/30">
+              <span className="text-[#1A1A1A]">{t.categoria} <span className="text-xs text-[#555555]">({t.cantidad})</span></span>
+              <span className="font-mono text-[#1A1A1A]">{moneda(t.total)}</span>
+            </div>
+          ))}
+          <div className="flex justify-between text-sm pt-2 font-semibold">
+            <span className="text-[#1A1A1A]">Total gastado</span>
+            <span className="font-mono text-[#D32F2F]">{moneda(suma(egresos))}</span>
+          </div>
+          {ingresos.length > 0 && (
+            <div className="flex justify-between text-sm pt-1">
+              <span className="text-[#555555]">Repuesto a choferes este mes</span>
+              <span className="font-mono text-[#2E7D32]">{moneda(suma(ingresos))}</span>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
